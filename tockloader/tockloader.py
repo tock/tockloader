@@ -1662,7 +1662,7 @@ class TockLoader:
                             new_address = ((app_address + size) // size) * size
                             gap_size = new_address - app_address
                             padding = PaddingApp(gap_size)
-                            app_bundle += padding
+                            app_bundle += padding.get_binary(app_address)
                             app_address = new_address
 
                 app_bundle += app.get_binary(app_address)

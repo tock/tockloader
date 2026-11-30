@@ -1517,6 +1517,27 @@ class TockLoader:
                         "Could not load apps due to address mismatches"
                     )
 
+            # If we do not already have a binary for an installed app, and we
+            # are bundling apps or the app changed, we need to read the app
+            # binary from the board.
+            app_address = address
+            for app in to_flash_apps:
+                if (not app.has_app_binary()) and (
+                    self.args.bundle_apps
+                    or app.get_address() != app_address
+                    or app.is_modified()
+                ):
+                    logging.info("Reading app {} binary from board.".format(app))
+                    entire_app = self.channel.read_range(app.address, app.get_size())
+                    in_flash_tbfh = TBFHeader(entire_app)
+                    # Fixed address apps have a protected region after the
+                    # header, which the header binary already includes.
+                    app.set_app_binary(
+                        entire_app[in_flash_tbfh.get_size_before_app() :]
+                    )
+
+                app_address += app.get_size()
+
             logging.info("App Layout:")
             displayer = display.HumanReadableDisplay()
             displayer.show_app_map_from_address(to_flash_apps, address)

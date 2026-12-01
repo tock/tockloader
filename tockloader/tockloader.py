@@ -1378,22 +1378,12 @@ class TockLoader:
         elif all(map(lambda x: not x.has_fixed_addresses(), apps)):
             app_position_scenario = "independent"
 
-        if app_position_scenario == "mixed":
-            # Currently unsupported. This could (should?) be added in the
-            # future.
-            raise TockLoaderException(
-                "Mixing fixed address and position-independent apps is currently unsupported."
-            )
-
-        if app_position_scenario == "fixed":
-            #
-            # This is the fixed addresses case
-            #
-
-            if preserve_order:
-                raise TockLoaderException(
-                    "Cannot preserve order with fixed-address apps."
-                )
+        def layout_fixed_apps(apps):
+            """
+            Choose where apps compiled for fixed addresses go, starting at
+            `address`. Returns the apps to flash in order, with padding apps in
+            any gaps between them.
+            """
 
             def brad_sort(slices):
                 """
@@ -1517,6 +1507,49 @@ class TockLoader:
                         "Could not load apps due to address mismatches"
                     )
 
+            return to_flash_apps
+
+        def write_apps(to_flash_apps):
+            """
+            Write `to_flash_apps` to the board in order, starting at `address`.
+            """
+            # Decide if we need to read the existing binary from flash into memory.
+            # We can need to do this for various reasons:
+            #
+            # 1. If the app location has changed, and we will need to write it to
+            #    its new location.
+            # 2. If we are flashing all apps at once as a bundle.
+            # 3. If the TBF header has changed and we need to update it in flash.
+            #
+            # If apps are moving then we need to read their contents off the board
+            # so we can re-flash them in their new spot. Also, tockloader supports
+            # flashing all apps as a single binary, as some boards have
+            # flash controllers that require an erase before any writes, and the
+            # erase covers a large area of flash. In that case, we must read all
+            # apps and then re-write them, since otherwise they will be erased.
+            #
+            # So, we iterate through all apps and read them into memory if we are
+            # doing an erase and re-flash cycle or if the app has moved.
+            app_address = address
+            for app in to_flash_apps:
+                # If we do not already have a binary, and any of the conditions are
+                # met, we need to read the app binary from the board.
+                if (not app.has_app_binary()) and (
+                    self.args.bundle_apps
+                    or app.get_address() != app_address
+                    or app.is_modified()
+                ):
+                    logging.info("Reading app {} binary from board.".format(app))
+                    entire_app = self.channel.read_range(app.address, app.get_size())
+                    in_flash_tbfh = TBFHeader(entire_app)
+                    # Fixed address apps have a protected region after the
+                    # header, which the header binary already includes.
+                    app.set_app_binary(
+                        entire_app[in_flash_tbfh.get_size_before_app() :]
+                    )
+
+                app_address += app.get_size()
+
             logging.info("App Layout:")
             displayer = display.HumanReadableDisplay()
             displayer.show_app_map_from_address(to_flash_apps, address)
@@ -1538,6 +1571,11 @@ class TockLoader:
                 for app in to_flash_apps:
                     app_bundle += app.get_binary(app_address)
                     app_address += app.get_size()
+
+                # Add blank at the end to make sure we clear the end of the list
+                # of apps.
+                app_bundle += bytes([0xFF] * 8)
+
                 logging.info(
                     "Installing app bundle. Size: {} bytes.".format(len(app_bundle))
                 )
@@ -1554,80 +1592,35 @@ class TockLoader:
                         self.channel.flash_binary(app_address, optional_binary)
                     app_address = app_address + app.get_size()
 
-            # Then erase the next page if we have not already rewritten all
-            # existing apps. This ensures that flash is clean at the end of the
-            # installed apps and makes sure the kernel will find the correct end
-            # of applications.
-            self.channel.clear_bytes(app_address)
+                # Then erase the next page if we have not already rewritten all
+                # existing apps. This ensures that flash is clean at the end of
+                # the installed apps and makes sure the kernel will find the
+                # correct end of applications.
+                self.channel.clear_bytes(app_address)
 
-            # Handled fixed address case, do not continue on to run the
-            # non-fixed address case.
-            return
+        def layout_independent_apps(apps, app_address):
+            """
+            Choose where position independent apps go, starting at
+            `app_address`. Returns the apps to flash in order, with padding apps
+            where the board needs apps to be aligned.
+            """
+            # We are given an array of apps. First we need to order them based on
+            # the ordering requested by this board (or potentially the user).
+            if preserve_order:
+                # We already have our sort order if we are preserving the order.
+                # We use the order the apps were given to us.
+                pass
+            elif self.app_settings["order"] == "size_descending":
+                apps.sort(key=lambda app: app.get_size(), reverse=True)
+            elif self.app_settings["order"] == None:
+                # Any order is fine.
+                pass
+            else:
+                raise TockLoaderException(
+                    "Unknown sort order. This is a tockloader bug."
+                )
 
-        #
-        # This is the normal PIC case
-        #
-
-        # We are given an array of apps. First we need to order them based on
-        # the ordering requested by this board (or potentially the user).
-        if preserve_order:
-            # We already have our sort order if we are preserving the order.
-            # We use the order the apps were given to us.
-            pass
-        elif self.app_settings["order"] == "size_descending":
-            apps.sort(key=lambda app: app.get_size(), reverse=True)
-        elif self.app_settings["order"] == None:
-            # Any order is fine.
-            pass
-        else:
-            raise TockLoaderException("Unknown sort order. This is a tockloader bug.")
-
-        # Decide if we need to read the existing binary from flash into memory.
-        # We can need to do this for various reasons:
-        #
-        # 1. If the app location has changed, and we will need to write it to
-        #    its new location.
-        # 2. If we are flashing all apps at once as a bundle.
-        # 3. If the TBF header has changed and we need to update it in flash.
-        #
-        # If apps are moving then we need to read their contents off the board
-        # so we can re-flash them in their new spot. Also, tockloader supports
-        # flashing all apps as a single binary, as some boards have
-        # flash controllers that require an erase before any writes, and the
-        # erase covers a large area of flash. In that case, we must read all
-        # apps and then re-write them, since otherwise they will be erased.
-        #
-        # So, we iterate through all apps and read them into memory if we are
-        # doing an erase and re-flash cycle or if the app has moved.
-        app_address = address
-        for app in apps:
-            # If we do not already have a binary, and any of the conditions are
-            # met, we need to read the app binary from the board.
-            if (not app.has_app_binary()) and (
-                self.args.bundle_apps
-                or app.get_address() != app_address
-                or app.is_modified()
-            ):
-                logging.info("Reading app {} binary from board.".format(app))
-                entire_app = self.channel.read_range(app.address, app.get_size())
-                in_flash_tbfh = TBFHeader(entire_app)
-                app.set_app_binary(entire_app[in_flash_tbfh.get_header_size() :])
-
-            app_address += app.get_size()
-
-        # Need to know the address we are putting each app at.
-        app_address = address
-
-        # Actually write apps to the board.
-        if self.args.bundle_apps:
-            # Tockloader has been configured to bundle all apps as a single
-            # binary. Here we concatenate all apps and then call flash once.
-            #
-            # This should be compatible with all boards, but if there several
-            # existing apps they have to be re-flashed, and that could add
-            # significant overhead. So, we prefer to flash only what has changed
-            # and special case this bundle operation.
-            app_bundle = bytearray()
+            to_flash_apps = []
             for app in apps:
                 # Check if we might need to insert a padding app.
                 if self.app_settings["alignment_constraint"]:
@@ -1640,58 +1633,52 @@ class TockLoader:
                             # Not aligned. Insert padding app.
                             new_address = ((app_address + size) // size) * size
                             gap_size = new_address - app_address
-                            padding = PaddingApp(gap_size)
-                            app_bundle += padding
+                            to_flash_apps.append(PaddingApp(gap_size))
                             app_address = new_address
 
-                app_bundle += app.get_binary(app_address)
+                to_flash_apps.append(app)
                 app_address += app.get_size()
 
-            # Add blank at the end to make sure we clear the end of the list of
-            # apps.
-            app_bundle += bytes([0xFF] * 8)
+            return to_flash_apps
 
-            logging.info(
-                "Installing app bundle. Size: {} bytes.".format(len(app_bundle))
-            )
-            self.channel.flash_binary(address, app_bundle)
-        else:
-            # Flash only apps that have been modified. The only way an app would
-            # not be modified is if it was read off the board and nothing
-            # changed.
-            for app in apps:
-                # Check if we might need to insert a padding app.
-                if self.app_settings["alignment_constraint"]:
-                    if self.app_settings["alignment_constraint"] == "size":
-                        # We need to make sure the app is aligned to a multiple
-                        # of its size.
-                        size = app.get_size()
-                        multiple = app_address // size
-                        if multiple * size != app_address:
-                            # Not aligned. Insert padding app.
-                            new_address = ((app_address + size) // size) * size
-                            gap_size = new_address - app_address
-                            padding = PaddingApp(gap_size)
+        if app_position_scenario == "fixed":
+            #
+            # This is the fixed addresses case
+            #
 
-                            logging.info("Flashing padding to board.")
-                            self.channel.flash_binary(
-                                app_address, padding.get_binary(app_address)
-                            )
-                            app_address = new_address
+            if preserve_order:
+                raise TockLoaderException(
+                    "Cannot preserve order with fixed-address apps."
+                )
 
-                # If we get a binary, then we need to flash it. Otherwise,
-                # the app is already installed.
-                optional_binary = app.get_binary(app_address)
-                if optional_binary:
-                    logging.info("Flashing app {} binary to board.".format(app))
-                    self.channel.flash_binary(app_address, optional_binary)
-                app_address = app_address + app.get_size()
+            to_flash_apps = layout_fixed_apps(apps)
+        elif app_position_scenario == "independent":
+            #
+            # This is the normal PIC case
+            #
 
-            # Then erase the next page if we have not already rewritten all
-            # existing apps. This ensures that flash is clean at the end of the
-            # installed apps and makes sure the kernel will find the correct end
-            # of applications.
-            self.channel.clear_bytes(app_address)
+            to_flash_apps = layout_independent_apps(apps, address)
+        elif app_position_scenario == "mixed":
+            #
+            # This is the mixed case
+            #
+
+            if preserve_order:
+                raise TockLoaderException(
+                    "Cannot preserve order with fixed-address apps."
+                )
+
+            # The kernel assigns RAM to apps in flash order. Placing the
+            # position independent apps after the fixed address apps keeps them
+            # from taking the RAM the fixed address apps are compiled for.
+            fixed_apps = [app for app in apps if app.has_fixed_addresses()]
+            independent_apps = [app for app in apps if not app.has_fixed_addresses()]
+
+            to_flash_apps = layout_fixed_apps(fixed_apps)
+            end_address = address + sum(app.get_size() for app in to_flash_apps)
+            to_flash_apps += layout_independent_apps(independent_apps, end_address)
+
+        write_apps(to_flash_apps)
 
     def _replace_with_padding(self, app):
         """

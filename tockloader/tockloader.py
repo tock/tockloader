@@ -1378,13 +1378,6 @@ class TockLoader:
         elif all(map(lambda x: not x.has_fixed_addresses(), apps)):
             app_position_scenario = "independent"
 
-        if app_position_scenario == "mixed":
-            # Currently unsupported. This could (should?) be added in the
-            # future.
-            raise TockLoaderException(
-                "Mixing fixed address and position-independent apps is currently unsupported."
-            )
-
         def layout_fixed_apps(apps):
             """
             Choose where apps compiled for fixed addresses go, starting at
@@ -1659,12 +1652,31 @@ class TockLoader:
                 )
 
             to_flash_apps = layout_fixed_apps(apps)
-        else:
+        elif app_position_scenario == "independent":
             #
             # This is the normal PIC case
             #
 
             to_flash_apps = layout_independent_apps(apps, address)
+        elif app_position_scenario == "mixed":
+            #
+            # This is the mixed case
+            #
+
+            if preserve_order:
+                raise TockLoaderException(
+                    "Cannot preserve order with fixed-address apps."
+                )
+
+            # The kernel assigns RAM to apps in flash order. Placing the
+            # position independent apps after the fixed address apps keeps them
+            # from taking the RAM the fixed address apps are compiled for.
+            fixed_apps = [app for app in apps if app.has_fixed_addresses()]
+            independent_apps = [app for app in apps if not app.has_fixed_addresses()]
+
+            to_flash_apps = layout_fixed_apps(fixed_apps)
+            end_address = address + sum(app.get_size() for app in to_flash_apps)
+            to_flash_apps += layout_independent_apps(independent_apps, end_address)
 
         write_apps(to_flash_apps)
 

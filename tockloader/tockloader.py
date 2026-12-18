@@ -129,6 +129,8 @@ class TockLoader:
             },
             "nucleof4": {"start_address": 0x08040000},
             "microbit_v2": {"start_address": 0x00040000},
+            "mps2_an385": {"start_address": 0x00040000},
+            "mps2_an386": {"start_address": 0x00040000},
             "qemu_rv32_virt": {
                 "start_address": 0x80100000,
                 "app_ram_address": 0x80300000,

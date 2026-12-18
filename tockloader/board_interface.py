@@ -182,6 +182,28 @@ class BoardInterface:
                 "max_size": 0x00200000,
             },
         },
+        "mps2_an385": {
+            "description": "QEMU Arm MPS2 AN385 (Cortex-M3) machine",
+            "arch": "cortex-m3",
+            "page_size": 2048,
+            "no_attribute_table": True,
+            "flash_file": {
+                "flash_address": 0x00000000,
+                # QEMU loads code into SSRAM1 at 0x0, which it caps at 4 MiB
+                "max_size": 0x00400000,
+            },
+        },
+        "mps2_an386": {
+            "description": "QEMU Arm MPS2 AN386 (Cortex-M4) machine",
+            "arch": "cortex-m4",
+            "page_size": 2048,
+            "no_attribute_table": True,
+            "flash_file": {
+                "flash_address": 0x00000000,
+                # QEMU loads code into SSRAM1 at 0x0, which it caps at 4 MiB
+                "max_size": 0x00400000,
+            },
+        },
         "stm32f3discovery": {
             "description": "STM32F3-based Discovery Boards",
             "arch": "cortex-m4",
